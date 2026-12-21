@@ -28,18 +28,12 @@ share fn parse_max_age(cache_control: String) -> Int | () = {
 }
 
 share fn memory_cache() = {
-    let store = cell(#{})
+    let store = shared.new(#{})
     {
-        get: (key: String) => map_get(cell.get(store), key),
-        put: (key: String, entry) => cell.update(store, (m) => map_set(m, key, entry)),
-        delete: (key: String) => cell.update(store, (m) => {
-            let mut next = #{}
-            for k in map_keys(m) {
-                if k != key => { next = map_set(next, k, map_get(m, k)) }
-            }
-            next
-        }),
-        clear: () => cell.set(store, #{}),
+        get: (key: String) => map_get(shared.get(store), key),
+        put: (key: String, entry) => shared.swap(store, (m) => map_set(m, key, entry)),
+        delete: (key: String) => shared.swap(store, (m) => map_remove(m, key)),
+        clear: () => shared.set(store, #{}),
     }
 }
 
@@ -64,6 +58,8 @@ share fn sqlite_cache(conn) = {
             }
         },
         put: (key: String, entry) => {
+            // The body column is text. Bytes would come back as something else.
+            if typeof(entry.body) == "Bytes" => return ()
             let hdrs = unwrap_or(json.stringify(entry.headers ?? #{}), "{}")
             let _ = db.execute(
                 conn,

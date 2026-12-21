@@ -1,7 +1,7 @@
 //! RFC 8288 Link-header and cursor-based pagination helpers.
 
-use lib.error { FetchError }
-use lib.request { HttpRequest, HttpResponse, is_absolute_url, with_query, expect_ok }
+use lib.error { FetchError, InvalidUrl }
+use lib.request { HttpRequest, HttpResponse, is_absolute_url, build_url, with_query, expect_ok }
 use lib.client { Client, send }
 
 fn split_link_entries(header: String) -> [String] = {
@@ -50,11 +50,23 @@ fn has_next_rel(entry: String) -> Bool = {
 fn origin_of(url: String) -> String =
     match http.parse_url(url) {
         Ok(parsed) => {
-            let port_part = if parsed.port != () => `:${parsed.port}` else => ""
-            `${parsed.scheme}://${parsed.host}${port_part}`
+            let usual = if parsed.scheme == "https" => 443 else => 80
+            let port_part = if parsed.port != () && parsed.port != usual => `:${parsed.port}` else => ""
+            str.to_lower(`${parsed.scheme}://${parsed.host}${port_part}`)
         },
         Err(_) => "",
     }
+
+// `link` as it reads on the page at `page_url`.
+fn resolve_link(page_url: String, link: String) -> String = {
+    if is_absolute_url(link) => return link
+    if str.starts_with(link, "/") => return origin_of(page_url) + link
+    let path = str.split(str.split(page_url, "#")[0], "?")[0]
+    if str.starts_with(link, "?") => return path + link
+    let segments = str.split(path, "/")
+    if len(segments) <= 3 => `${path}/${link}`
+    else => join(segments[0..len(segments) - 1] + [link], "/")
+}
 
 share fn parse_next_link(link_header: String) -> String | () = {
     for seg in split_link_entries(link_header) {
@@ -71,6 +83,9 @@ share fn parse_next_link(link_header: String) -> String | () = {
 
 share fn each_page_link(client: Client, initial_req: HttpRequest, handler, opts = {}) -> Result<Int, FetchError> = {
     let max_pages = opts.max_pages ?? 100
+    let allow_other_origins = opts.allow_other_origins ?? false
+    let mut page_url = build_url(client.base_url, initial_req.url, initial_req.query)?
+    let first_origin = origin_of(page_url)
     let mut cur_req = initial_req
     let mut pages = 0
     loop {
@@ -82,10 +97,13 @@ share fn each_page_link(client: Client, initial_req: HttpRequest, handler, opts 
         let link_hdr = map_get(resp.headers, "link")
         let next_url = if link_hdr == () => () else => parse_next_link(to_string(link_hdr))
         if next_url == () => break Ok(pages)
-        let resolved_next = if str.starts_with(next_url, "/") && client.base_url == "" && is_absolute_url(initial_req.url) =>
-            origin_of(initial_req.url) + next_url
-        else => next_url
-        cur_req = { ...initial_req, url: resolved_next, query: #{} }
+        page_url = resolve_link(page_url, next_url)
+        // The next request carries the caller's credentials, and the server's
+        // answer chooses where it goes.
+        if !allow_other_origins && origin_of(page_url) != first_origin => {
+            break Err(InvalidUrl(`the next page is on another origin: ${page_url}`))
+        }
+        cur_req = { ...initial_req, url: page_url, query: #{} }
     }
 }
 

@@ -1,4 +1,4 @@
-//! fetch — resilient, typed HTTP client and @api SDK builder for olang.
+//! fetch: an HTTP client with retries, limits, a cache and typed responses.
 
 use lib.macro
 share use lib.macro { api }

@@ -1,5 +1,5 @@
 use index {
-    new_client, send, get, post, with_cancel, with_header,
+    new_client, send, get, post, with_cancel, with_header, with_bearer, with_bytes_response,
     with_retry, with_rate_limit, with_circuit_breaker, with_cache, with_auth_refresh, with_logging,
     memory_cache, sqlite_cache, is_no_cache, is_no_store,
     mock_transport, sequence_transport, recording_transport, fake_clock, ok_response,
@@ -179,4 +179,61 @@ test "regression: per-host circuit breaker, Cancelled ignored, 304 TTL refresh, 
         Err(NetworkError(_)) => assert_true(true),
         _ => assert_true(false),
     }
+}
+
+test "a cancelled probe leaves the breaker ready to probe again" {
+    let clk = fake_clock(0)
+    let client = new_client({
+        transport: sequence_transport([Ok(ok_response(500, "down")), Err(Cancelled), Ok(ok_response(200, "up"))]),
+        clock: clk.now,
+        sleep: clk.sleep,
+    }) |> with_circuit_breaker({ failure_threshold: 1, reset_ms: 1000 })
+    let _ = send(client, get("https://api.example.com/a"))
+    clk.advance(1000)
+    assert_true(is_err(send(client, get("https://api.example.com/a"))))
+    assert_eq(unwrap(send(client, get("https://api.example.com/a"))).body, "up")
+}
+
+test "a Retry-After longer than max_ms returns the response" {
+    let clk = fake_clock(0)
+    let client = new_client({
+        transport: mock_transport((req) => Ok(ok_response(429, "later", #{ "retry-after": "3600" }))),
+        clock: clk.now,
+        sleep: clk.sleep,
+    }) |> with_retry({ max_ms: 5000 })
+    assert_eq(unwrap(send(client, get("https://example.com/a"))).status, 429)
+    assert_eq(clk.sleeps(), [])
+}
+
+test "the cache keeps callers, headers and byte responses apart" {
+    let rec = recording_transport(mock_transport((req) =>
+        Ok(ok_response(200, if req.bytes => bytes.from_string("raw") else => `for ${req.bearer}`, #{ "cache-control": "max-age=60" }))))
+    let conn = unwrap(db.open(":memory:"))
+    for store in [memory_cache(), sqlite_cache(conn)] {
+        rec.clear()
+        let client = new_client({ transport: rec.transport }) |> with_cache(store)
+        let req = get("https://example.com/me")
+        assert_eq(unwrap(send(client, req |> with_bearer("ada"))).body, "for ada")
+        assert_eq(unwrap(send(client, req |> with_bearer("bob"))).body, "for bob")
+        assert_eq(unwrap(send(client, req |> with_bearer("ada"))).body, "for ada")
+        assert_eq(rec.count(), 2)
+        assert_eq(unwrap(send(client, req |> with_bearer("ada") |> with_bytes_response)).body, bytes.from_string("raw"))
+        assert_eq(unwrap(send(client, req |> with_bearer("ada") |> with_bytes_response)).body, bytes.from_string("raw"))
+        let _ = send(client, req |> with_header("x-api-key", "k1"))
+        let before = rec.count()
+        let _ = send(client, req |> with_header("x-api-key", "k2"))
+        assert_eq(rec.count(), before + 1)
+    }
+}
+
+test "one client works on many threads" {
+    let client = new_client({ transport: mock_transport((req) => Ok(ok_response(200, req.url, #{ "cache-control": "max-age=60" }))) })
+        |> with_cache(memory_cache())
+        |> with_circuit_breaker()
+        |> with_rate_limit({ rps: 1000, burst: 100 })
+        |> with_auth_refresh(() => Ok("t"))
+    let workers = map(range(0, 8), (i) => spawn {
+        map(range(0, 5), (k) => (unwrap(send(client, get(`https://example.com/${k}`)))).body)
+    })
+    for w in workers { assert_eq(len(unwrap(task.join(w))), 5) }
 }

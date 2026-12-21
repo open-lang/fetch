@@ -1,17 +1,18 @@
 # fetch
 
-Resilient, typed HTTP client and `@api` SDK builder for [olang](https://github.com/open-lang/olang), powered by `codec` and stdlib `http`.
-
-## Quick start
+An HTTP client for [olang](https://github.com/open-lang/olang), over the
+standard `http` module. It adds retries, rate limits, a circuit breaker, a cache
+and typed responses, and it can write a function for each endpoint of an API you
+describe. The tests of a program that uses it need no network.
 
 ```olang
 use codec { t_record, t_int, t_string }
-use fetch { api, ep_get, call_endpoint, new_client, with_retry, with_cache, memory_cache }
+use fetch { api, ep_get, new_client, with_retry, with_cache, memory_cache }
 
-let REPO = t_record({ name: t_string(), stars: t_int() })
+let REPO = t_record({ full_name: t_string(), stargazers_count: t_int() })
 
 @api
-share let GITHUB = {
+let GITHUB = {
     base_url: "https://api.github.com",
     endpoints: {
         get_repo: ep_get("/repos/{owner}/{repo}", { response: REPO }),
@@ -23,32 +24,59 @@ let client = new_client({ timeout_ms: 5000 })
     |> with_cache(memory_cache(), { default_ttl_ms: 60000 })
 
 let repo = unwrap(github_get_repo(client, { owner: "open-lang", repo: "olang" }))
+println(`${repo.full_name}: ${repo.stargazers_count}`)
 ```
 
-## Modules
+## Install
 
-| Module | Does |
+```bash
+otc add open-lang/fetch
+otc add open-lang/codec
+```
+
+It needs olang 1.1.3 or newer. Its one dependency is
+[codec](https://github.com/open-lang/codec), which describes the responses.
+
+## What it has
+
+| module | does |
 |---|---|
-| `lib/error.ol` | Closed `FetchError` enum and HTTP error classification |
-| `lib/request.ol` | Immutable request builders, URL assembly, and `codec` response decoders |
-| `lib/client.ol` | `Client`, live stdlib `http` transport, middleware runner |
-| `lib/mock.ol` | `mock_transport`, `sequence_transport`, `recording_transport`, `fake_clock` |
-| `lib/cache.ol` | `memory_cache`, `sqlite_cache`, `Cache-Control` parsers |
-| `lib/middleware.ol` | `with_retry`, `with_rate_limit`, `with_circuit_breaker`, `with_cache`, `with_auth_refresh`, `with_logging` |
-| `lib/paginate.ol` | RFC 8288 `Link` and cursor pagination helpers |
-| `lib/api.ol` | Endpoint spec builders (`ep_get`, `ep_post`, …) and runtime caller |
-| `lib/macro.ol` | `@api` decorator validating `{param}` routes and generating callers |
+| `lib/request.ol` | requests as values, URLs, JSON and bytes, decoding a response with a codec |
+| `lib/client.ol` | the client, and the transport that uses `http` |
+| `lib/middleware.ol` | retry, rate limit, circuit breaker, cache, token refresh, logging, default headers |
+| `lib/cache.ol` | caches in memory and in SQLite, and `Cache-Control` |
+| `lib/paginate.ol` | pages by `Link` header or by cursor |
+| `lib/api.ol`, `lib/macro.ol` | endpoints as data, and `@api`, which writes a function for each |
+| `lib/mock.ol` | transports and a clock for tests |
+| `lib/error.ol` | the errors and how they read |
+
+A client can be shared between threads. The cache keeps responses apart by URL,
+headers and credentials, so one account does not see another's. Paging stops at
+a next link that leads to another site, unless you allow it with
+`allow_other_origins`.
+
+## Status
+
+Version 0.1. The API can change before 1.0. What is still open is on the
+[roadmap](docs/roadmap.md).
+
+A response is read whole before you get it. Event streams and large downloads
+in pieces wait for olang's `http` module. `with_retry` reads a `Retry-After` in
+seconds and not one that is a date, and `memory_cache` has no size limit.
+
+`@api` does not work yet in a program packaged with `olang build --app`: olang
+1.1.3 does not find imported macros in the binary, and the program stops when
+it starts. Use `call_endpoint` there.
 
 ## Development
 
 ```bash
 otc install
-olang check .
-olang test
-olang examples/github_mock.ol
 tools/verify.sh
 ```
 
+The second command checks the types, runs the tests and runs the example.
+
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).

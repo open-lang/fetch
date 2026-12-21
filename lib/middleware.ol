@@ -48,6 +48,9 @@ share fn with_retry(client: Client, opts = {}) -> Client = {
                 Ok(resp) => {
                     if !contains(statuses, resp.status) => break res
                     let ra = retry_after_ms(resp.headers)
+                    // A server that asks for a longer wait than max_ms gets its answer
+                    // back to the caller. Asking again sooner would only be refused.
+                    if ra != () && ra > max_ms => break res
                     let backoff = min(max_ms, base_ms * (1 << min(attempt_num, 30)))
                     let delay = ra ?? (backoff + deterministic_jitter(attempt_num, backoff))
                     if req.cancel != () && cancel.is_set(req.cancel) => break Err(Cancelled)
@@ -71,20 +74,21 @@ share fn with_retry(client: Client, opts = {}) -> Client = {
 share fn with_rate_limit(client: Client, opts = {}) -> Client = {
     let rps = max(1, opts.rps ?? 10)
     let burst = max(1, opts.burst ?? rps)
-    let state = cell({ tokens: to_float(burst), last_ms: (client.clock)() })
+    let state = shared.new({ tokens: to_float(burst), last_ms: (client.clock)() })
     let mw = (cli, req, next) => {
         let now_ms = (cli.clock)()
-        let cur = cell.get(state)
-        let elapsed_s = to_float(max(0, now_ms - cur.last_ms)) / 1000.0
-        let refilled = min(to_float(burst), cur.tokens + elapsed_s * to_float(rps))
-        if refilled >= 1.0 => {
-            cell.set(state, { tokens: refilled - 1.0, last_ms: now_ms })
-        } else => {
-            let need = 1.0 - refilled
-            let wait_ms = to_int(math.ceil(need * 1000.0 / to_float(rps)))
-            if req.cancel != () && cancel.is_set(req.cancel) => return Err(Cancelled)
-            (cli.sleep)(wait_ms)
-            cell.set(state, { tokens: 0.0, last_ms: (cli.clock)() })
+        // Every request takes its token at once, below zero if need be, and then
+        // waits for the refill. Two threads cannot take the same one.
+        let after = shared.swap(state, (cur) => {
+            let elapsed_s = to_float(max(0, now_ms - cur.last_ms)) / 1000.0
+            { tokens: min(to_float(burst), cur.tokens + elapsed_s * to_float(rps)) - 1.0, last_ms: max(now_ms, cur.last_ms) }
+        })
+        if after.tokens < 0.0 => {
+            if req.cancel != () && cancel.is_set(req.cancel) => {
+                shared.swap(state, (cur) => { ...cur, tokens: cur.tokens + 1.0 })
+                return Err(Cancelled)
+            }
+            (cli.sleep)(to_int(math.ceil((0.0 - after.tokens) * 1000.0 / to_float(rps))))
         }
         next(req)
     }
@@ -101,31 +105,35 @@ fn is_breaker_failure(res) -> Bool = match res {
 share fn with_circuit_breaker(client: Client, opts = {}) -> Client = {
     let threshold = max(1, opts.failure_threshold ?? 3)
     let reset_ms = opts.reset_ms ?? 30000
-    let states = cell(#{})
+    let states = shared.new(#{})
     let mw = (cli, req, next) => {
         let host = host_of(req.url)
-        let cur = map_get(cell.get(states), host) ?? { mode: "closed", failures: 0, opened_at: 0 }
+        let known = shared.get(states)
+        let cur = map_get(known, host) ?? { mode: "closed", failures: 0, opened_at: 0 }
         let now_ms = (cli.clock)()
         if cur.mode == "open" => {
             if now_ms - cur.opened_at < reset_ms => return Err(CircuitOpen(host))
-            cell.update(states, (m) => map_set(m, host, { ...cur, mode: "half_open" }))
+            // One request probes. Another thread that got here first is it.
+            if !shared.compare_and_set(states, known, map_set(known, host, { ...cur, mode: "half_open" })) => return Err(CircuitOpen(host))
         } else if cur.mode == "half_open" => {
             return Err(CircuitOpen(host))
         }
         let res = next(req)
         if is_breaker_failure(res) => {
-            let after = map_get(cell.get(states), host) ?? { mode: "closed", failures: 0, opened_at: 0 }
+            let after = map_get(shared.get(states), host) ?? { mode: "closed", failures: 0, opened_at: 0 }
             let fails = after.failures + 1
             if after.mode == "half_open" || fails >= threshold => {
-                cell.update(states, (m) => map_set(m, host, { mode: "open", failures: fails, opened_at: (cli.clock)() }))
+                shared.swap(states, (m) => map_set(m, host, { mode: "open", failures: fails, opened_at: (cli.clock)() }))
             } else => {
-                cell.update(states, (m) => map_set(m, host, { ...after, failures: fails }))
+                shared.swap(states, (m) => map_set(m, host, { ...after, failures: fails }))
             }
         } else => {
             match res {
-                Err(Cancelled) => {},
-                Err(InvalidUrl(_)) => {},
-                _ => cell.update(states, (m) => map_set(m, host, { mode: "closed", failures: 0, opened_at: 0 })),
+                // Neither says anything about the host. A probe that ends this way
+                // leaves the breaker open, so that the next request probes again.
+                Err(Cancelled) => shared.swap(states, (m) => map_set(m, host, cur)),
+                Err(InvalidUrl(_)) => shared.swap(states, (m) => map_set(m, host, cur)),
+                _ => shared.swap(states, (m) => map_set(m, host, { mode: "closed", failures: 0, opened_at: 0 })),
             }
         }
         res
@@ -143,14 +151,29 @@ fn strip_auth_header(headers: Map) -> Map =
     fold(map_keys(headers), #{}, (acc, k) =>
         if str.to_lower(k) == "authorization" => acc else => map_set(acc, k, map_get(headers, k)))
 
+let KEY_IGNORES = ["cache-control", "if-none-match", "if-modified-since"]
+
+// Two requests share a stored response only when they ask for the same URL as
+// the same caller, in the same form. The credentials are in the key as a hash.
+fn cache_key(req) -> String = {
+    let headers = map_keys(req.headers)
+        |> filter((k) => !contains(KEY_IGNORES, k))
+        |> sort
+        |> map((k) => `${k}: ${map_get(req.headers, k)}`)
+    if len(headers) == 0 && req.bearer == () && req.basic == () && !req.bytes => return req.url
+    let who = show((headers, req.bearer, req.basic, req.bytes))
+    `${req.url} ${crypto.sha256(who)}`
+}
+
 share fn with_cache(client: Client, store, opts = {}) -> Client = {
     let default_ttl_ms = opts.default_ttl_ms ?? 0
+    let key_of = opts.key ?? cache_key
     let mw = (cli, req, next) => {
         if req.method != "GET" => return next(req)
         let req_cc = to_string(map_get(req.headers, "cache-control") ?? "")
         let req_no_cache = is_no_cache(req_cc) || is_no_store(req_cc)
         let req_no_store = is_no_store(req_cc)
-        let key = req.url
+        let key = key_of(req)
         let now_ms = (cli.clock)()
         let cached = (store.get)(key)
         if !req_no_cache && cached != () && cached.expires_at != () && now_ms < cached.expires_at => {
@@ -232,9 +255,9 @@ share fn with_cache(client: Client, store, opts = {}) -> Client = {
 }
 
 share fn with_auth_refresh(client: Client, refresh_fn) -> Client = {
-    let cached_token = cell(())
+    let cached_token = shared.new(())
     let mw = (cli, req, next) => {
-        let cur_tok = cell.get(cached_token)
+        let cur_tok = shared.get(cached_token)
         let first_req = if cur_tok != () && req.bearer == () =>
             { ...req, bearer: cur_tok, headers: strip_auth_header(req.headers) }
         else => req
@@ -242,7 +265,7 @@ share fn with_auth_refresh(client: Client, refresh_fn) -> Client = {
         match res {
             Ok(resp) if resp.status == 401 => match refresh_fn() {
                 Ok(new_token) => {
-                    cell.set(cached_token, new_token)
+                    shared.set(cached_token, new_token)
                     next({ ...req, bearer: new_token, headers: strip_auth_header(req.headers) })
                 },
                 Err(_) => Ok(resp),
