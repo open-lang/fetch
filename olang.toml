@@ -1,0 +1,11 @@
+[package]
+name = "fetch"
+version = "0.1.0"
+authors = []
+license = "MIT"
+
+[dependencies]
+codec = { path = "../codec" }
+
+[check]
+promote = ["exhaustiveness", "shape", "shadow"]
