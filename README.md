@@ -7,7 +7,7 @@ describe. The tests of a program that uses it need no network.
 
 ```olang
 use codec { t_record, t_int, t_string }
-use fetch { api, ep_get, new_client, with_retry, with_cache, memory_cache }
+use fetch { api, call_endpoint, ep_get, new_client, with_retry, with_cache, memory_cache, with_default_headers }
 
 let REPO = t_record({ full_name: t_string(), stargazers_count: t_int() })
 
@@ -20,12 +20,15 @@ let GITHUB = {
 }
 
 let client = new_client({ timeout_ms: 5000 })
+    |> with_default_headers(#{ "user-agent": "my-program" })   // GitHub refuses requests without one
     |> with_retry({ max_retries: 3, base_ms: 200 })
     |> with_cache(memory_cache(), { default_ttl_ms: 60000 })
 
 let repo = unwrap(github_get_repo(client, { owner: "open-lang", repo: "olang" }))
 println(`${repo.full_name}: ${repo.stargazers_count}`)
 ```
+
+The functions that `@api` writes call `call_endpoint`, so import it too.
 
 ## Install
 
