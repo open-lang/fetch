@@ -1,9 +1,11 @@
 //! Deterministic mock transports, request recorder, and fake clock for tests.
 
-use lib.error { FetchError }
+use lib.error { FetchError, NetworkError }
 use lib.request { HttpRequest, HttpResponse }
 
 fn lower_headers(headers) -> Map = {
+    let ty = typeof(headers)
+    if ty != "Map" && ty != "Object" && ty != "JsonObject" => return #{}
     let mut out = #{}
     for k in map_keys(headers) {
         out = map_set(out, str.to_lower(k), to_string(map_get(headers, k)))
@@ -34,6 +36,7 @@ share fn mock_transport(handler) =
 share fn sequence_transport(responses: [Any]) = {
     let idx_cell = cell(0)
     (req) => {
+        if len(responses) == 0 => return Err(NetworkError("sequence_transport has no responses"))
         let i = cell.get(idx_cell)
         cell.set(idx_cell, i + 1)
         let pick = if i < len(responses) => responses[i] else => responses[len(responses) - 1]

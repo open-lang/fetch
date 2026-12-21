@@ -1,9 +1,9 @@
 use index {
-    new_client, send, get, post, with_cancel,
+    new_client, send, get, post, with_cancel, with_header,
     with_retry, with_rate_limit, with_circuit_breaker, with_cache, with_auth_refresh, with_logging,
-    memory_cache, sqlite_cache,
+    memory_cache, sqlite_cache, is_no_cache, is_no_store,
     mock_transport, sequence_transport, recording_transport, fake_clock, ok_response,
-    Timeout, CircuitOpen, Cancelled,
+    Timeout, CircuitOpen, Cancelled, NetworkError,
 }
 
 test "with_retry honors Retry-After, backoff, idempotency, and cancellation" {
@@ -116,4 +116,67 @@ test "with_auth_refresh retries once on 401 and with_logging records metrics" {
     assert_eq(resp.body, "secret")
     assert_eq(rec.requests()[1].bearer, "fresh-token")
     assert_eq(len(cell.get(logs)), 1)
+}
+
+test "regression: per-host circuit breaker, Cancelled ignored, 304 TTL refresh, no-cache, persisted auth, empty sequence" {
+    let clk = fake_clock(0)
+    let breaker_t = mock_transport((req) => {
+        if str.contains(req.url, "bad.example") => Ok(ok_response(500, "boom"))
+        else => Ok(ok_response(200, "ok"))
+    })
+    let bc = new_client({ transport: breaker_t, clock: clk.now, sleep: clk.sleep })
+        |> with_circuit_breaker({ failure_threshold: 2, reset_ms: 1000 })
+    assert_eq(unwrap(send(bc, get("https://bad.example/1"))).status, 500)
+    assert_eq(unwrap(send(bc, get("https://bad.example/2"))).status, 500)
+    match send(bc, get("https://bad.example/3")) {
+        Err(CircuitOpen(h)) => assert_eq(h, "bad.example"),
+        _ => assert_true(false),
+    }
+    assert_eq(unwrap(send(bc, get("https://good.example/1"))).status, 200)
+
+    let tok = cancel.token()
+    cancel.set(tok)
+    let cancel_bc = new_client({ transport: breaker_t, clock: clk.now, sleep: clk.sleep })
+        |> with_circuit_breaker({ failure_threshold: 1, reset_ms: 1000 })
+    assert_true(is_err(send(cancel_bc, get("https://c.example/1") |> with_cancel(tok))))
+    assert_eq(unwrap(send(cancel_bc, get("https://c.example/2"))).status, 200)
+
+    let mem = memory_cache()
+    let c_rec = recording_transport(sequence_transport([
+        Ok(ok_response(200, "body-v1", #{ "etag": "\"e1\"", "cache-control": "max-age=5" })),
+        Ok(ok_response(304, "", #{ "cache-control": "max-age=10" })),
+    ]))
+    let cc = new_client({ transport: c_rec.transport, clock: clk.now, sleep: clk.sleep }) |> with_cache(mem)
+    assert_eq(unwrap(send(cc, get("https://cache.example/item"))).body, "body-v1")
+    clk.advance(6000)
+    assert_eq(unwrap(send(cc, get("https://cache.example/item"))).body, "body-v1")
+    assert_eq(c_rec.count(), 2)
+    clk.advance(5000)
+    assert_eq(unwrap(send(cc, get("https://cache.example/item"))).body, "body-v1")
+    assert_eq(c_rec.count(), 2)
+    assert_true(is_no_cache("public, no-cache"))
+    assert_true(!is_no_store("no-store-extra"))
+
+    let conn = unwrap(db.open(":memory:"))
+    let sql_store = sqlite_cache(conn)
+    sql_store.put("k", #{ "status": 200, "body": "x", "headers": #{ "Content-Type": "text/plain" }, "etag": (), "last_modified": (), "expires_at": () })
+    assert_eq(typeof((sql_store.get)("k").headers), "Map")
+
+    let auth_rec = recording_transport(sequence_transport([
+        Ok(ok_response(401, "expired")),
+        Ok(ok_response(200, "ok1")),
+        Ok(ok_response(200, "ok2")),
+    ]))
+    let ac = new_client({ transport: auth_rec.transport }) |> with_auth_refresh(() => Ok("new-tok"))
+    let _ = unwrap(send(ac, get("https://auth.example/1") |> with_header("Authorization", "Bearer old")))
+    let _ = unwrap(send(ac, get("https://auth.example/2")))
+    assert_eq(auth_rec.requests()[1].bearer, "new-tok")
+    assert_true(!map_has_key(auth_rec.requests()[1].headers, "authorization"))
+    assert_eq(auth_rec.requests()[2].bearer, "new-tok")
+
+    let empty_t = sequence_transport([])
+    match empty_t(get("https://example.com")) {
+        Err(NetworkError(_)) => assert_true(true),
+        _ => assert_true(false),
+    }
 }

@@ -21,7 +21,7 @@ share use lib.client {
 share use lib.mock {
     ok_response, json_response, mock_transport, sequence_transport, recording_transport, fake_clock,
 }
-share use lib.cache { is_no_store, parse_max_age, memory_cache, sqlite_cache }
+share use lib.cache { is_no_store, is_no_cache, parse_max_age, memory_cache, sqlite_cache }
 share use lib.middleware {
     with_retry, with_rate_limit, with_circuit_breaker, with_cache,
     with_auth_refresh, with_logging, with_default_headers,

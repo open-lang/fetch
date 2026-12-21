@@ -1,14 +1,64 @@
 //! RFC 8288 Link-header and cursor-based pagination helpers.
 
 use lib.error { FetchError }
-use lib.request { HttpRequest, HttpResponse, get, with_query, expect_ok }
+use lib.request { HttpRequest, HttpResponse, is_absolute_url, with_query, expect_ok }
 use lib.client { Client, send }
 
+fn split_link_entries(header: String) -> [String] = {
+    let chars = str.chars(header)
+    let mut parts = []
+    let mut cur = ""
+    let mut in_angle = false
+    let mut in_quote = false
+    for ch in chars {
+        if ch == "<" && !in_quote => { in_angle = true; cur = cur + ch }
+        else if ch == ">" && !in_quote => { in_angle = false; cur = cur + ch }
+        else if ch == "\"" && !in_angle => { in_quote = !in_quote; cur = cur + ch }
+        else if ch == "," && !in_angle && !in_quote => {
+            if str.trim(cur) != "" => { parts = parts + [str.trim(cur)] }
+            cur = ""
+        } else => {
+            cur = cur + ch
+        }
+    }
+    if str.trim(cur) != "" => { parts = parts + [str.trim(cur)] }
+    parts
+}
+
+fn has_next_rel(entry: String) -> Bool = {
+    let close_idx = str.index_of(entry, ">")
+    if close_idx == () => return false
+    let params = str.split(str.substring(entry, close_idx + 1, str.length(entry)), ";")
+    for raw_p in params {
+        let p = str.trim(raw_p)
+        let eq = str.index_of(p, "=")
+        if eq != () => {
+            let k = str.to_lower(str.trim(str.substring(p, 0, eq)))
+            if k == "rel" => {
+                let mut v = str.trim(str.substring(p, eq + 1, str.length(p)))
+                if str.length(v) >= 2 && str.starts_with(v, "\"") && str.ends_with(v, "\"") => {
+                    v = str.substring(v, 1, str.length(v) - 1)
+                }
+                let tokens = str.split(str.to_lower(v), " ")
+                if contains(tokens, "next") => return true
+            }
+        }
+    }
+    false
+}
+
+fn origin_of(url: String) -> String =
+    match http.parse_url(url) {
+        Ok(parsed) => {
+            let port_part = if parsed.port != () => `:${parsed.port}` else => ""
+            `${parsed.scheme}://${parsed.host}${port_part}`
+        },
+        Err(_) => "",
+    }
+
 share fn parse_next_link(link_header: String) -> String | () = {
-    let parts = str.split(link_header, ",")
-    for raw in parts {
-        let seg = str.trim(raw)
-        if str.contains(seg, "rel=\"next\"") || str.contains(seg, "rel=next") => {
+    for seg in split_link_entries(link_header) {
+        if has_next_rel(seg) => {
             let start = str.index_of(seg, "<")
             let end = str.index_of(seg, ">")
             if start != () && end != () && end > start + 1 => {
@@ -32,7 +82,10 @@ share fn each_page_link(client: Client, initial_req: HttpRequest, handler, opts 
         let link_hdr = map_get(resp.headers, "link")
         let next_url = if link_hdr == () => () else => parse_next_link(to_string(link_hdr))
         if next_url == () => break Ok(pages)
-        cur_req = get(next_url)
+        let resolved_next = if str.starts_with(next_url, "/") && client.base_url == "" && is_absolute_url(initial_req.url) =>
+            origin_of(initial_req.url) + next_url
+        else => next_url
+        cur_req = { ...initial_req, url: resolved_next, query: #{} }
     }
 }
 

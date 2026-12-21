@@ -1,6 +1,6 @@
 use codec { t_record, t_int, t_string }
 use index {
-    new_client, send, get, post,
+    new_client, send, get, post, build_url,
     with_query, with_json, with_header, with_cancel,
     decode_json, expect_ok, expect_status,
     mock_transport, recording_transport, ok_response, json_response,
@@ -60,4 +60,15 @@ test "expect_ok, expect_status, cancellation, and decode errors" {
         Err(DecodeError(_)) => assert_true(true),
         _ => assert_true(false),
     }
+}
+
+test "regression: build_url drops null query params and preserves fragment" {
+    assert_eq(
+        unwrap(build_url("https://example.com", "/docs#top", #{ "a": "1", "empty": () })),
+        "https://example.com/docs?a=1#top"
+    )
+    assert_eq(
+        unwrap(build_url("https://example.com", "/docs#top", #{ "empty": () })),
+        "https://example.com/docs#top"
+    )
 }

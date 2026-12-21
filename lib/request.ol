@@ -106,10 +106,18 @@ share fn build_url(base_url: String, path_or_url: String, query: Map) -> Result<
             let p = if str.starts_with(path_or_url, "/") => path_or_url else => "/" + path_or_url
             b + p
         }
-    let with_q = if len(map_keys(query)) == 0 => joined
+    let clean_query = fold(map_keys(query), #{}, (acc, k) => {
+        let v = map_get(query, k)
+        if v == () => acc else => map_set(acc, k, v)
+    })
+    let with_q = if len(map_keys(clean_query)) == 0 => joined
         else => {
-            let qs = http.encode_query(query)
-            if str.contains(joined, "?") => `${joined}&${qs}` else => `${joined}?${qs}`
+            let qs = http.encode_query(clean_query)
+            let hash_idx = str.index_of(joined, "#")
+            let before_frag = if hash_idx != () => str.substring(joined, 0, hash_idx) else => joined
+            let frag_part = if hash_idx != () => str.substring(joined, hash_idx, str.length(joined)) else => ""
+            let sep = if str.contains(before_frag, "?") => "&" else => "?"
+            `${before_frag}${sep}${qs}${frag_part}`
         }
     match http.parse_url(with_q) {
         Ok(_) => Ok(with_q),

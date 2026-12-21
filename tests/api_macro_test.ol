@@ -1,7 +1,7 @@
 use codec { t_record, t_int, t_string, t_list }
 use index {
     api, ep_get, ep_post, call_endpoint,
-    new_client, mock_transport, recording_transport, json_response, InvalidUrl,
+    new_client, mock_transport, recording_transport, json_response, InvalidUrl, DecodeError,
 }
 
 let REPO_SCHEMA = t_record({ name: t_string(), stars: t_int() })
@@ -40,6 +40,31 @@ test "@api generates typed callers, ep record, and validates missing path params
 
     match github_get_repo(client, { owner: "open-lang" }) {
         Err(InvalidUrl(msg)) => assert_true(str.contains(msg, "repo")),
+        _ => assert_true(false),
+    }
+}
+
+test "regression: call_endpoint validates query/body codecs and percent-encodes path params" {
+    let Q = t_record({ page: t_int({ min: 1 }) })
+    let B = t_record({ title: t_string({ min: 2 }) })
+    let ep = ep_post("/items/{id}", { query: Q, body: B, response: ISSUE_SCHEMA })
+    let rec = recording_transport(mock_transport((req) => Ok(json_response(201, #{ "id": 1, "title": "ok" }))))
+    let client = new_client({ transport: rec.transport })
+
+    let _ = unwrap(call_endpoint(client, "https://api.example.com", ep, {
+        id: "a/b c",
+        query: { page: 2 },
+        body: { title: "hello" },
+    }))
+    assert_true(str.contains(rec.requests()[0].url, "/items/a%2Fb%20c"))
+    assert_true(str.contains(rec.requests()[0].url, "page=2"))
+
+    match call_endpoint(client, "https://api.example.com", ep, { id: "1", query: { page: 0 }, body: { title: "ok" } }) {
+        Err(DecodeError(_)) => assert_true(true),
+        _ => assert_true(false),
+    }
+    match call_endpoint(client, "https://api.example.com", ep, { id: "1", query: { page: 1 }, body: { title: "x" } }) {
+        Err(DecodeError(_)) => assert_true(true),
         _ => assert_true(false),
     }
 }

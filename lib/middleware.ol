@@ -1,8 +1,8 @@
 //! Composable client middlewares: retry, rate limit, circuit breaker, cache, auth refresh, logging.
 
-use lib.error { FetchError, Cancelled, CircuitOpen, Timeout, NetworkError }
+use lib.error { FetchError, Cancelled, CircuitOpen, Timeout, NetworkError, InvalidUrl }
 use lib.client { Client, use_middleware }
-use lib.cache { is_no_store, parse_max_age }
+use lib.cache { is_no_store, is_no_cache, parse_max_age }
 
 let IDEMPOTENT_METHODS = ["GET", "HEAD", "PUT", "DELETE", "OPTIONS"]
 let DEFAULT_RETRY_STATUSES = [429, 502, 503, 504]
@@ -48,7 +48,7 @@ share fn with_retry(client: Client, opts = {}) -> Client = {
                 Ok(resp) => {
                     if !contains(statuses, resp.status) => break res
                     let ra = retry_after_ms(resp.headers)
-                    let backoff = min(max_ms, base_ms * (1 << attempt_num))
+                    let backoff = min(max_ms, base_ms * (1 << min(attempt_num, 30)))
                     let delay = ra ?? (backoff + deterministic_jitter(attempt_num, backoff))
                     if req.cancel != () && cancel.is_set(req.cancel) => break Err(Cancelled)
                     (cli.sleep)(delay)
@@ -56,7 +56,7 @@ share fn with_retry(client: Client, opts = {}) -> Client = {
                 },
                 Err(err) => {
                     if !should_retry_error(err) => break Err(err)
-                    let backoff = min(max_ms, base_ms * (1 << attempt_num))
+                    let backoff = min(max_ms, base_ms * (1 << min(attempt_num, 30)))
                     let delay = backoff + deterministic_jitter(attempt_num, backoff)
                     if req.cancel != () && cancel.is_set(req.cancel) => break Err(Cancelled)
                     (cli.sleep)(delay)
@@ -91,55 +91,78 @@ share fn with_rate_limit(client: Client, opts = {}) -> Client = {
     use_middleware(client, mw)
 }
 
+fn is_breaker_failure(res) -> Bool = match res {
+    Err(Cancelled) => false,
+    Err(InvalidUrl(_)) => false,
+    Err(_) => true,
+    Ok(resp) => resp.status >= 500,
+}
+
 share fn with_circuit_breaker(client: Client, opts = {}) -> Client = {
     let threshold = max(1, opts.failure_threshold ?? 3)
     let reset_ms = opts.reset_ms ?? 30000
-    let state = cell({ mode: "closed", failures: 0, opened_at: 0 })
+    let states = cell(#{})
     let mw = (cli, req, next) => {
-        let cur = cell.get(state)
+        let host = host_of(req.url)
+        let cur = map_get(cell.get(states), host) ?? { mode: "closed", failures: 0, opened_at: 0 }
         let now_ms = (cli.clock)()
         if cur.mode == "open" => {
-            if now_ms - cur.opened_at < reset_ms => return Err(CircuitOpen(host_of(req.url)))
-            cell.set(state, { ...cur, mode: "half_open" })
+            if now_ms - cur.opened_at < reset_ms => return Err(CircuitOpen(host))
+            cell.update(states, (m) => map_set(m, host, { ...cur, mode: "half_open" }))
+        } else if cur.mode == "half_open" => {
+            return Err(CircuitOpen(host))
         }
         let res = next(req)
-        let is_fail = match res {
-            Err(_) => true,
-            Ok(resp) => resp.status >= 500,
-        }
-        if is_fail => {
-            let after = cell.get(state)
+        if is_breaker_failure(res) => {
+            let after = map_get(cell.get(states), host) ?? { mode: "closed", failures: 0, opened_at: 0 }
             let fails = after.failures + 1
             if after.mode == "half_open" || fails >= threshold => {
-                cell.set(state, { mode: "open", failures: fails, opened_at: (cli.clock)() })
+                cell.update(states, (m) => map_set(m, host, { mode: "open", failures: fails, opened_at: (cli.clock)() }))
             } else => {
-                cell.set(state, { ...after, failures: fails })
+                cell.update(states, (m) => map_set(m, host, { ...after, failures: fails }))
             }
         } else => {
-            cell.set(state, { mode: "closed", failures: 0, opened_at: 0 })
+            match res {
+                Err(Cancelled) => {},
+                Err(InvalidUrl(_)) => {},
+                _ => cell.update(states, (m) => map_set(m, host, { mode: "closed", failures: 0, opened_at: 0 })),
+            }
         }
         res
     }
     use_middleware(client, mw)
 }
 
+fn headers_as_map(headers) -> Map = {
+    let ty = typeof(headers)
+    if ty != "Map" && ty != "Object" && ty != "JsonObject" => return #{}
+    fold(map_keys(headers), #{}, (acc, k) => map_set(acc, str.to_lower(k), to_string(map_get(headers, k))))
+}
+
+fn strip_auth_header(headers: Map) -> Map =
+    fold(map_keys(headers), #{}, (acc, k) =>
+        if str.to_lower(k) == "authorization" => acc else => map_set(acc, k, map_get(headers, k)))
+
 share fn with_cache(client: Client, store, opts = {}) -> Client = {
     let default_ttl_ms = opts.default_ttl_ms ?? 0
     let mw = (cli, req, next) => {
         if req.method != "GET" => return next(req)
+        let req_cc = to_string(map_get(req.headers, "cache-control") ?? "")
+        let req_no_cache = is_no_cache(req_cc) || is_no_store(req_cc)
+        let req_no_store = is_no_store(req_cc)
         let key = req.url
         let now_ms = (cli.clock)()
         let cached = (store.get)(key)
-        if cached != () && cached.expires_at != () && now_ms < cached.expires_at => {
+        if !req_no_cache && cached != () && cached.expires_at != () && now_ms < cached.expires_at => {
             return Ok({
                 status: cached.status,
                 body: cached.body,
-                headers: cached.headers,
+                headers: headers_as_map(cached.headers),
                 success: cached.status >= 200 && cached.status < 300,
             })
         }
         let mut outgoing = req
-        if cached != () => {
+        if cached != () && !req_no_store => {
             if cached.etag != () => {
                 outgoing = { ...outgoing, headers: map_set(outgoing.headers, "if-none-match", cached.etag) }
             }
@@ -151,18 +174,40 @@ share fn with_cache(client: Client, store, opts = {}) -> Client = {
         match res {
             Ok(resp) => {
                 if resp.status == 304 && cached != () => {
+                    let merged_headers = map_merge(headers_as_map(cached.headers), headers_as_map(resp.headers))
+                    let resp_cc = to_string(map_get(resp.headers, "cache-control") ?? map_get(merged_headers, "cache-control") ?? "")
+                    let updated_etag = map_get(resp.headers, "etag") ?? cached.etag
+                    let updated_lm = map_get(resp.headers, "last-modified") ?? cached.last_modified
+                    if !req_no_store && !is_no_store(resp_cc) => {
+                        let max_age_s = parse_max_age(resp_cc)
+                        let expires_at = if is_no_cache(resp_cc) => ()
+                            else if max_age_s != () => now_ms + max_age_s * 1000
+                            else if default_ttl_ms > 0 => now_ms + default_ttl_ms
+                            else => ()
+                        (store.put)(key, #{
+                            "status": cached.status,
+                            "body": cached.body,
+                            "headers": merged_headers,
+                            "etag": updated_etag,
+                            "last_modified": updated_lm,
+                            "expires_at": expires_at,
+                        })
+                    }
                     return Ok({
                         status: cached.status,
                         body: cached.body,
-                        headers: cached.headers,
+                        headers: merged_headers,
                         success: cached.status >= 200 && cached.status < 300,
                     })
                 }
-                if resp.status == 200 => {
+                if resp.status == 200 && !req_no_store => {
                     let cc = to_string(map_get(resp.headers, "cache-control") ?? "")
                     if !is_no_store(cc) => {
+                        let resp_no_cache = is_no_cache(cc)
                         let max_age_s = parse_max_age(cc)
-                        let ttl_ms = if max_age_s != () => max_age_s * 1000 else => default_ttl_ms
+                        let ttl_ms = if resp_no_cache => 0
+                            else if max_age_s != () => max_age_s * 1000
+                            else => default_ttl_ms
                         let expires_at = if ttl_ms > 0 => now_ms + ttl_ms else => ()
                         let etag = map_get(resp.headers, "etag")
                         let last_mod = map_get(resp.headers, "last-modified")
@@ -170,7 +215,7 @@ share fn with_cache(client: Client, store, opts = {}) -> Client = {
                             (store.put)(key, #{
                                 "status": resp.status,
                                 "body": resp.body,
-                                "headers": resp.headers,
+                                "headers": headers_as_map(resp.headers),
                                 "etag": etag,
                                 "last_modified": last_mod,
                                 "expires_at": expires_at,
@@ -187,11 +232,19 @@ share fn with_cache(client: Client, store, opts = {}) -> Client = {
 }
 
 share fn with_auth_refresh(client: Client, refresh_fn) -> Client = {
+    let cached_token = cell(())
     let mw = (cli, req, next) => {
-        let res = next(req)
+        let cur_tok = cell.get(cached_token)
+        let first_req = if cur_tok != () && req.bearer == () =>
+            { ...req, bearer: cur_tok, headers: strip_auth_header(req.headers) }
+        else => req
+        let res = next(first_req)
         match res {
             Ok(resp) if resp.status == 401 => match refresh_fn() {
-                Ok(new_token) => next({ ...req, bearer: new_token }),
+                Ok(new_token) => {
+                    cell.set(cached_token, new_token)
+                    next({ ...req, bearer: new_token, headers: strip_auth_header(req.headers) })
+                },
                 Err(_) => Ok(resp),
             },
             _ => res,

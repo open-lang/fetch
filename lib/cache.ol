@@ -1,7 +1,19 @@
 //! Memory and SQLite HTTP caches with Cache-Control parsing.
 
-share fn is_no_store(cache_control: String) -> Bool =
-    str.contains(str.to_lower(cache_control), "no-store")
+share fn is_no_store(cache_control: String) -> Bool = {
+    for raw in str.split(str.to_lower(cache_control), ",") {
+        if str.trim(raw) == "no-store" => return true
+    }
+    false
+}
+
+share fn is_no_cache(cache_control: String) -> Bool = {
+    for raw in str.split(str.to_lower(cache_control), ",") {
+        let trimmed = str.trim(raw)
+        if trimmed == "no-cache" || str.starts_with(trimmed, "no-cache=") => return true
+    }
+    false
+}
 
 share fn parse_max_age(cache_control: String) -> Int | () = {
     let parts = str.split(str.to_lower(cache_control), ",")
@@ -37,13 +49,18 @@ share fn sqlite_cache(conn) = {
         get: (key: String) => {
             let row = unwrap_or(db.query_one(conn, "SELECT status, body, headers, etag, last_modified, expires_at FROM _fetch_cache WHERE key = ?", [key]), ())
             if row == () => ()
-            else => #{
-                "status": row.status,
-                "body": row.body,
-                "headers": unwrap_or(json.parse(row.headers), #{}),
-                "etag": row.etag,
-                "last_modified": row.last_modified,
-                "expires_at": row.expires_at,
+            else => {
+                let parsed_hdrs = unwrap_or(json.parse(row.headers), #{})
+                let hdrs_map = fold(map_keys(parsed_hdrs), #{}, (acc, k) =>
+                    map_set(acc, str.to_lower(k), to_string(map_get(parsed_hdrs, k))))
+                #{
+                    "status": row.status,
+                    "body": row.body,
+                    "headers": hdrs_map,
+                    "etag": row.etag,
+                    "last_modified": row.last_modified,
+                    "expires_at": row.expires_at,
+                }
             }
         },
         put: (key: String, entry) => {
