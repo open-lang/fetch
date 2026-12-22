@@ -285,7 +285,7 @@ share fn with_logging(client: Client, hook) -> Client = {
             Ok(resp) => resp.status,
             Err(_) => 0,
         }
-        hook({ method: req.method, url: req.url, status, duration_ms: elapsed })
+        hook({ method: req.method, url: req.url, status: status, duration_ms: elapsed })
         res
     }
     use_middleware(client, mw)

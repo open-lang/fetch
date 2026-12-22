@@ -10,7 +10,7 @@ use lib.client { Client, send }
 
 share fn ep_spec(method: String, path: String, opts = {}) = {
     method: str.to_upper(method),
-    path,
+    path: path,
     query: opts.query ?? (),
     body: opts.body ?? (),
     response: opts.response ?? (),

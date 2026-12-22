@@ -65,7 +65,7 @@ fn resolve_link(page_url: String, link: String) -> String = {
     if str.starts_with(link, "?") => return path + link
     let segments = str.split(path, "/")
     if len(segments) <= 3 => `${path}/${link}`
-    else => join(segments[0..len(segments) - 1] + [link], "/")
+    else => join(col.slice(segments, 0, len(segments) - 1) + [link], "/")
 }
 
 share fn parse_next_link(link_header: String) -> String | () = {

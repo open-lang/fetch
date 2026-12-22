@@ -14,8 +14,8 @@ fn lower_headers(headers) -> Map = {
 }
 
 share fn ok_response(status: Int, body, headers = #{}) -> HttpResponse = {
-    status,
-    body,
+    status: status,
+    body: body,
     headers: lower_headers(headers),
     success: status >= 200 && status < 300,
 }
@@ -23,7 +23,7 @@ share fn ok_response(status: Int, body, headers = #{}) -> HttpResponse = {
 share fn json_response(status: Int, value, headers = #{}) -> HttpResponse = {
     let hdrs = map_set(lower_headers(headers), "content-type", "application/json")
     {
-        status,
+        status: status,
         body: unwrap(json.stringify(value)),
         headers: hdrs,
         success: status >= 200 && status < 300,
@@ -51,7 +51,7 @@ share fn recording_transport(inner) = {
         inner(req)
     }
     {
-        transport,
+        transport: transport,
         requests: () => shared.get(log),
         count: () -> Int => len(shared.get(log)),
         clear: () => shared.set(log, []),

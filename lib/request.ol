@@ -33,7 +33,7 @@ fn as_map(value) -> Map = {
 
 share fn request(method: String, url: String) -> HttpRequest = {
     method: str.to_upper(method),
-    url,
+    url: url,
     query: #{},
     headers: #{},
     body: (),
@@ -68,7 +68,7 @@ share fn with_headers(req: HttpRequest, headers) -> HttpRequest = {
 }
 
 share fn with_body(req: HttpRequest, body) -> HttpRequest =
-    { ...req, body }
+    { ...req, body: body }
 
 share fn with_json(req: HttpRequest, value) -> HttpRequest = {
     let encoded = unwrap(json.stringify(value))

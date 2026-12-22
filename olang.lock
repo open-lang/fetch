@@ -3,12 +3,12 @@ olang = "1.1.3"
 
 [package.codec]
 version = "0.1.0"
-checksum = "4e792c9ad5bc6182b53d3de61599eb0ea7be20780422c2072a00e31316c17b26"
+checksum = "a80b7b785c177ea854cd94e5c61cf09663c6ee13f1283b1fde170b05368b3147"
 dependencies = []
 
 [package.codec.source]
 kind = "shelf"
 shelf = "codec"
-rev = "b6e5ab3a9d307601041e233483133e1e061a3fce"
+rev = "34dca2134f6e02290645de0838b16123bc55d195"
 github = "open-lang/codec"
 reference = "branch main"
