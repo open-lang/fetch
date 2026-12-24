@@ -1,6 +1,6 @@
 # Roadmap
 
-fetch is an HTTP client for olang. The current version is 0.1.0, and the [changelog](../CHANGELOG.md) says what it has.
+fetch is an HTTP client for olang. The current version is 0.1.1, and the [changelog](../CHANGELOG.md) says what it has.
 
 ## Releases
 
