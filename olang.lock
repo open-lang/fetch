@@ -9,6 +9,6 @@ dependencies = []
 [package.codec.source]
 kind = "shelf"
 shelf = "codec"
-rev = "6dd52c17b2045a4c32bbaa0ecfcad880e973de23"
+rev = "aaa1aac9fa567c6ced1a30795b7833c9bc982fed"
 github = "open-lang/codec"
 reference = "branch main"
