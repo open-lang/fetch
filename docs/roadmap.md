@@ -6,7 +6,7 @@ fetch is an HTTP client for olang. The current version is 0.1.0, and the [change
 
 | Release | Theme | Needs olang | Done when |
 |---|---|---|---|
-| 0.2, 14 February 2027 | Long-running programs | 1.1.3 | the cache stays within its limit and both forms of `Retry-After` are read |
+| 0.2, 14 February 2027 | Long-running programs | 1.2.0 | the cache stays within its limit and both forms of `Retry-After` are read |
 | 0.3, 31 July 2027 | Streams | 1.4.0 | a caller can read an event stream as it arrives |
 
 ## 0.2

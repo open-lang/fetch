@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Runs on the released olang 1.1.3. The first version used field shorthand and slices, which 1.1.3 does not have, and stopped with a parse error.
+- Needs olang 1.2.0 or newer.
 
 ## 0.1.0
 

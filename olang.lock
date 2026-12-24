@@ -1,5 +1,5 @@
 version = 1
-olang = "1.1.3"
+olang = "1.2.0"
 
 [package.codec]
 version = "0.1.0"
@@ -9,6 +9,6 @@ dependencies = []
 [package.codec.source]
 kind = "shelf"
 shelf = "codec"
-rev = "34dca2134f6e02290645de0838b16123bc55d195"
+rev = "6dd52c17b2045a4c32bbaa0ecfcad880e973de23"
 github = "open-lang/codec"
 reference = "branch main"
