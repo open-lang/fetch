@@ -37,7 +37,7 @@ otc add open-lang/fetch
 otc add open-lang/codec
 ```
 
-It needs olang 1.2.0 or newer. Its one dependency is
+It needs olang 1.2.2 or newer. Its one dependency is
 [codec](https://github.com/open-lang/codec), which describes the responses.
 
 ## What it has
@@ -67,9 +67,10 @@ A response is read whole before you get it. Event streams and large downloads
 in pieces wait for olang's `http` module. `with_retry` reads a `Retry-After` in
 seconds and not one that is a date, and `memory_cache` has no size limit.
 
-`@api` does not work yet in a program packaged with `olang build --app`: olang
-1.2.0 does not find imported macros in the binary, and the program stops when
-it starts. Use `call_endpoint` there.
+`@api` does not work yet in a program packaged with `olang build --app` when it
+is used in a module the main file imports. olang 1.2.2 does not find the macro
+there, and the program stops when it starts. In the main file it works.
+Elsewhere, use `call_endpoint`.
 
 ## Development
 
